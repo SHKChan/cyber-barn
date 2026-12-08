@@ -12,6 +12,7 @@
 ![.NET Framework](https://img.shields.io/badge/.NET%20Framework-4.x%20(系统自带)-512BD4)
 ![零环境安装](https://img.shields.io/badge/零环境安装-双击即用-3FBFB3)
 ![隐私](https://img.shields.io/badge/外设只读-按键不记录-E2795E)
+![License](https://img.shields.io/badge/License-MIT-yellow)
 
 </div>
 
@@ -134,6 +135,10 @@ cyber-barn/
 此外，电量协议还参考了 OpenRazer、HeadsetControl、OpenMouse 等众多社区项目，逐项来源见 [engine/upstream-credits.md](engine/upstream-credits.md) 和 [engine/upstream-protocols.md](engine/upstream-protocols.md)。
 
 此前独立的 bongo-cat 项目已合并进本仓库，作为可开关的功能。
+
+## 📄 许可证
+
+本项目以 [MIT](LICENSE) 许可证开源。引用的第三方代码与素材保留各自的许可证（见上表及对应 LICENSE 文件）。
 
 ---
 
