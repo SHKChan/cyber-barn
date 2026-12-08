@@ -1,0 +1,17 @@
+# build output
+dist/
+
+# runtime data written next to the exe
+widget-config.json
+holidays-cache.json
+family-memory.json
+*.log
+
+# python
+__pycache__/
+*.pyc
+
+# misc
+_to_delete/
+Thumbs.db
+desktop.ini

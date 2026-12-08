@@ -1,0 +1,208 @@
+"""Exact AULA F87ProV2 2.4 GHz receiver battery query, keyboard only.
+
+Protocol from the vendor app's USB traffic (USBPcap) and this project's own
+hardware. Collection FF60:0061, 32-byte reports without a report id, so the
+Windows buffer is 33 bytes and hidapi returns 32.
+
+    request  00 AA 10 18 00 ...   mark, command group, sub-command, page
+    reply    55 10 18 00 <status page ... percentage in [25]>
+
+The reply echoes [2..4] of the request into [1..3]. The vendor app also polls
+page 18 with the same group and sub-command, and that reply differs only in
+the echoed byte; a stale one would otherwise be read as this page's level, so
+all three echoed bytes are compared.
+
+0C45 and FEFE both appear on other brands' receivers, so the exact product
+string, interface number and report sizes are required before any write.
+Battery only: no configuration, RGB or key-mapping command, and no charging
+field is claimed.
+"""
+from battery_hid import BatteryHidProvider, hidlist
+from providers.aula_f99max import AulaF99MaxProvider
+
+VID = 0x0C45
+PIDS = {0xFEFE: "AULA F87ProV2"}
+# Static offline ID index data for the isolated F99 MAX branch below.
+F99_VID = 0x05AC
+F99_PIDS = {0x024F: "AULA F99 MAX"}
+PRODUCT = "AULA F87ProV2D Dongle"
+MINI60_PRODUCT = "MINI 60 HE PRO Dongle"
+PRODUCTS = {
+    PRODUCT: "AULA F87ProV2",
+    MINI60_PRODUCT: "AULA MINI 60 HE PRO",
+}
+INTERFACE = 3
+F108_VID = 0x05AC
+F108_PID = 0x024F
+F108_PRODUCT = "F108Pro Dongle"
+F108_GENERIC = "2.4G Dongle"
+F108_PRODUCTS = (F108_PRODUCT, F108_GENERIC)
+F108_GENERIC_NAME = "2.4G 无线键盘（05AC:024F）"
+F108_REQUEST = [0x00, 0x20, 0x01] + [0] * 29 + [0x21]
+
+
+def make_request():
+    return [0x00, 0xAA, 0x10, 0x18, 0x00] + [0] * 28
+
+
+def parse_reply(reply):
+    # Do not coerce integers, strings, floats or bools into synthetic bytes.
+    if (not isinstance(reply, (bytes, bytearray, list, tuple)) or len(reply) != 32
+            or any(type(n) is not int or not 0 <= n <= 255 for n in reply)
+            or list(reply[:4]) != [0x55, 0x10, 0x18, 0x00]
+            or not 0 <= reply[25] <= 100):
+        return None
+    return reply[25], False, ""
+
+
+def make_f108_request():
+    return list(F108_REQUEST)
+
+
+def parse_f108_reply(reply):
+    if (not isinstance(reply, (bytes, bytearray, list, tuple))
+            or len(reply) != 32
+            or any(type(n) is not int or not 0 <= n <= 255 for n in reply)
+            or list(reply[:3]) != [0x20, 0x01, 0x00]
+            or not 1 <= reply[3] <= 100
+            or reply[31] != (sum(reply[:31]) & 0xFF)):
+        return None
+    return reply[3], False, ""
+
+
+class AulaF108ProProvider(BatteryHidProvider):
+    """Isolated AULA F108 Pro / generic Sonix 2.4 GHz receiver battery reader."""
+    name = "aula_keyboard"
+    vid, pids = F108_VID, {F108_PID: "AULA F108 Pro"}
+    collection = (0xFF60, 0x0061)
+    input_id = output_id = 0
+    input_bounds = (33, 33)
+    output_bytes = 33
+    kind = "keyboard"
+    charging_known = False
+    make_request = staticmethod(make_f108_request)
+    parse_reply = staticmethod(parse_f108_reply)
+
+    def device_name(self, info):
+        if info.get("product_string") == F108_GENERIC:
+            return F108_GENERIC_NAME
+        return self.pids[info["product_id"]]
+
+    def _pick(self, infos):
+        vendor_cols = [
+            i for i in infos
+            if i.get("vendor_id") == F108_VID and i.get("product_id") == F108_PID
+            and (i.get("usage_page"), i.get("usage")) == self.collection
+        ]
+        if any(i.get("product_string") == F108_GENERIC for i in vendor_cols):
+            if any(i.get("product_string") != F108_GENERIC for i in vendor_cols):
+                self._diag.append("unverified AULA F108 product: nothing sent")
+                return None
+            # Narrow generic "2.4G Dongle" candidates strictly to MI_03 before
+            # candidate uniqueness check so MI_04 (65B) is excluded while
+            # duplicate MI_03 collections (including unproven ones) still fail.
+            infos = [
+                i for i in infos
+                if not (i.get("vendor_id") == F108_VID and i.get("product_id") == F108_PID
+                        and (i.get("usage_page"), i.get("usage")) == self.collection)
+                or (type(i.get("interface_number")) is int and i["interface_number"] == INTERFACE)
+            ]
+        info = super()._pick(infos)
+        if info is None:
+            return None
+        physical = info.get("physical_id")
+        if (not isinstance(physical, str) or not physical
+                or physical.startswith("collection:")):
+            self._diag.append("physical parent unresolved; uniqueness unknown: nothing sent")
+            return None
+        product = info.get("product_string")
+        if product == F108_PRODUCT:
+            return info
+        if product == F108_GENERIC:
+            if type(info.get("interface_number")) is not int or info["interface_number"] != INTERFACE:
+                self._diag.append("unverified AULA F108 product: nothing sent")
+                return None
+            return info
+        self._diag.append("unverified AULA F108 product: nothing sent")
+        return None
+
+
+class AulaKeyboardProvider(BatteryHidProvider):
+    name = "aula_keyboard"
+    vid, pids = VID, PIDS
+    collection = (0xFF60, 0x0061)
+    input_id = output_id = 0
+    input_bounds = (33, 33)
+    output_bytes = 33
+    kind = "keyboard"
+    make_request = staticmethod(make_request)
+    parse_reply = staticmethod(parse_reply)
+
+    def poll(self):
+        """Run the AULA keyboard readers under one public owner."""
+        result = super().poll()
+        try:
+            inventory = hidlist.enumerate(F99_VID)
+        except OSError:
+            return result
+        if any(info.get("product_id") == F108_PID and info.get("product_string") == "F99 MAX Dongle"
+               for info in inventory):
+            f99 = AulaF99MaxProvider()
+            result.extend(f99.poll())
+            self._diag.extend(f99.diagnostics())
+        if any(info.get("product_id") == F108_PID and info.get("product_string") in F108_PRODUCTS
+               for info in inventory):
+            f108 = AulaF108ProProvider()
+            result.extend(f108.poll())
+            self._diag.extend(f108.diagnostics())
+        return result
+
+    def device_name(self, info):
+        return PRODUCTS.get(info.get("product_string")) or PIDS.get(info.get("product_id"), "AULA Keyboard")
+
+    def _pick(self, infos):
+        info = super()._pick(infos)
+        if info is None:
+            return None
+        physical = info.get("physical_id")
+        if not isinstance(physical, str) or not physical or physical.startswith("collection:"):
+            self._diag.append("physical parent unresolved; uniqueness unknown: nothing sent")
+        elif (type(info.get("interface_number")) is not int
+              or info["interface_number"] != INTERFACE
+              or info.get("product_string") not in PRODUCTS):
+            self._diag.append("unverified AULA keyboard interface/product: nothing sent")
+        elif (info["input_report_sizes"] != {"0": 33}
+              or info["output_report_sizes"] != {"0": 33}):
+            self._diag.append("single unnumbered report 0/33 not proven: nothing sent")
+        else:
+            return info
+        return None
+
+    def _query(self, dev, info):
+        """Repeat once when the F87ProV2 query is ignored; MINI 60 HE PRO sends once.
+
+        Bring-up observation: an idle F87ProV2 sometimes accepts the output
+        report but never answers, and the immediately repeated query returns
+        the status page. Only a silent attempt is repeated - a rejected reply
+        keeps its diagnostic and waits for the next poll, so this can cost one
+        extra 33-byte write and never an extra read loop.
+
+        For MINI 60 HE PRO Dongle (#901), send the single AA 10 18 00 query
+        without retries or dual-stack 0xA0 probing, and treat a 0% payload as
+        asleep/offline rather than a live 0% reading.
+        """
+        if info.get("product_string") == MINI60_PRODUCT:
+            parsed = super()._query(dev, info)
+            if parsed is not None and parsed[0] == 0:
+                self._diag.append("device asleep/offline; no new reading; connection unknown")
+                return None
+            return parsed
+        before = len(self._diag)
+        parsed = super()._query(dev, info)
+        if parsed is not None:
+            return parsed
+        if (self._diag[before:]
+                != ["no valid reply within deadline/read limit; connection unknown"]):
+            return None
+        self._diag.pop()
+        return super()._query(dev, info)
